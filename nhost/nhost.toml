@@ -1,5 +1,15 @@
 [global]
 
+# Function environment. Values live in Nhost Dashboard → Settings → Secrets (locally: `.secrets`).
+# Personalised readings — the LLM writes text only; all scores are computed by the functions.
+[[global.environment]]
+name = 'OPENROUTER_API_KEY'
+value = '{{ secrets.OPENROUTER_API_KEY }}'
+
+[[global.environment]]
+name = 'OPENROUTER_MODEL'
+value = '{{ secrets.OPENROUTER_MODEL }}'
+
 [hasura]
 version = 'v2.48.5-ce'
 adminSecret = '{{ secrets.HASURA_GRAPHQL_ADMIN_SECRET }}'

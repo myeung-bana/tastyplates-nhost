@@ -1,7 +1,7 @@
 /**
  * OpenRouter chat completions (OpenAI-compatible). Used only to write reading text.
  *
- * Configure in the Nhost dashboard (Settings → Environment variables) or `.secrets` locally:
+ * Set as Nhost Secrets (Dashboard → Settings → Secrets; `.secrets` locally) — `nhost/nhost.toml` maps them into the functions:
  *   OPENROUTER_API_KEY   required — https://openrouter.ai/keys
  *   OPENROUTER_MODEL     required — any OpenRouter model id, e.g. "anthropic/claude-sonnet-4.5"
  *   OPENROUTER_BASE_URL  optional — defaults to https://openrouter.ai/api/v1
