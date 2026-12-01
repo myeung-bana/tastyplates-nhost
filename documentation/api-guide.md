@@ -137,6 +137,10 @@ The functions runtime gets a mix of Nhost system variables and project secrets. 
 | Nhost platform | `NHOST_GRAPHQL_URL` | Preferred GraphQL endpoint |
 | Nhost platform | `NHOST_SUBDOMAIN`, `NHOST_REGION` | Runtime metadata and GraphQL URL fallback |
 | project secrets | `MEDIA_STORAGE_BUCKET`, `IMAGE_*`, etc. | Nhost Storage upload and image processing |
+| `OPENROUTER_API_KEY` | `OPENROUTER_API_KEY` | Personalised readings — OpenRouter key (mapped in `nhost/nhost.toml`) |
+| `OPENROUTER_MODEL` | `OPENROUTER_MODEL` | Model id, or up to 3 comma-separated ids as an OpenRouter fallback list (priority order) |
+| optional | `OPENROUTER_BASE_URL` | Override the OpenRouter API base (default `https://openrouter.ai/api/v1`) |
+| optional | `READING_DAILY_LIMIT` | Readings a user can start per local day (default `10`) |
 
 Important details:
 
@@ -292,6 +296,8 @@ Legend for `Auth`: `None`, `Bearer`, `Optional Bearer`, `Admin header`
 | `restaurants-v2/match-restaurant` | POST | None | Body: `placeId` and/or `name` plus `address` |
 | `restaurants-v2/test-connection` | GET | None | Dev-only Hasura connectivity check |
 | `restaurants-v2/create-restaurant` | POST | Bearer | Creates a restaurant from validated JSON body |
+| `restaurants-v2/get-group-scores` | GET | None | `palates=` (leaf slugs) and optional `restaurant_uuids=`; group score per restaurant |
+| `restaurants-v2/get-restaurant-scores` | GET | Optional Bearer | `uuid=`. Restaurant detail scores for the viewer: `overall`, `authentic`, `shared` (Bearer; locked under 3 reviews from the viewer's palates) and `palate` — the score the backend picks: "Your Score · Korean" (cuisine match), else "East Asian Score" (region match), else the reviewer group holding the viewer's cuisine. `palate` / `shared` are `null` for guests. Source: `_lib/restaurantScores.ts` |
 
 ### 8.4 Reviews — reads (`restaurant-reviews/`)
 
@@ -325,6 +331,7 @@ List/detail review handlers query Hasura via the **`AuthorProfile`** relationshi
 | `restaurant-users/create-restaurant-user` | POST | Bearer | Creates `user_profiles` for the authenticated user (JWT `user_id` only); accepts `current_location` / `hometown` |
 | `restaurant-users/ensure-profile` | POST | Bearer | Idempotent profile bootstrap (`user_<hex>` placeholder if missing); returns `{ user, created }` |
 | `users/me` | GET | Bearer | Current user flat `PublicUserProfile` (palates, locations, onboarding flag) |
+| `users/check-sign-in-method` | POST | None | Body `{ email }` → `{ method: 'google' \| 'other' }`. Called by the app only after an email sign-in fails, to show "This email uses Google sign-in". Reports `google` only for accounts with no password and a Google provider; everything else (wrong password, unknown email, errors) is `other`, so the generic error never reveals which field was wrong |
 | `restaurant-users/update-restaurant-user` | POST | Bearer | Update profile, avatar, locations, palates, onboarding |
 | `restaurant-users/delete-restaurant-user` | POST | Bearer | Delete current user; `hard=true` optional |
 | `restaurant-users/follow` | POST | Bearer | Follow another user |
@@ -378,6 +385,25 @@ List/detail review handlers query Hasura via the **`AuthorProfile`** relationshi
 ```
 
 - **`restaurantEnrichment`:** `skipped` — no associations or nothing to batch; `ok` — every `restaurant_id` resolved to a row; `partial` — batch ran but some IDs missing or unresolved; **`failed`** — batch GraphQL error (associations returned without merged `restaurant` objects).
+
+### 8.8b Personalised readings (`readings/`)
+
+"Read it for me" on restaurant detail. Every number (scores, counts, locks, fit band, confidence,
+theme counts and sentiment) is computed by the functions from the Rating Model v3 review pool; the
+language model (OpenRouter, see §4) only writes text. Readings are cached per user, restaurant and
+**local day** (`tz` = device `getTimezoneOffset()` in minutes). Table: `restaurant_readings`
+(migration `1789000500000_add_restaurant_readings`, admin-only — track without user permissions).
+
+| Path | Typical method | Auth | Description |
+|---|---|---|---|
+| `readings/get-reading-state` | GET | Optional Bearer | `restaurant_uuid=&tz=` → `{ state, reading_id, updated_at, circles_review_count, min_reviews }`. `state`: `guest` · `no_palates` · `not_enough` (under 3 reviews from the viewer's palates) · `daily_limit` · `ready` (cached today) · `pending` (job running) · `default` |
+| `readings/start-reading` | POST | Bearer | Body `{ restaurant_uuid, tz? }`. Starts or reuses today's reading and runs the job **inside this request** (gathering → grouping → writing → ready / failed), answering `{ reading_id }` when it ends. Clients don't wait on it — poll `get-reading`. `409` with `details.state` when the card shouldn't allow a reading |
+| `readings/get-reading` | GET | Bearer | `id=` or `restaurant_uuid=&tz=` (today's). Own readings only. `{ id, status, facts, content, error, feedback, updated_at }`; `content` (text) only when `ready`; a `failed` reading keeps `facts` so group scores still show. `404` until the job has created its row; a job stuck over 3 minutes reads as `failed` |
+| `readings/reading-feedback` | POST | Bearer | Body `{ id, value: 1 \| -1 \| null }` — thumbs up / down |
+
+- `facts`: restaurant, `based_on`, `overall`, `circles` (reviewers sharing any of the viewer's palates), `fit` (`strong` ≥ 4.3 · `good` ≥ 3.8 · `mixed` ≥ 3.0 · `weak`; only when unlocked), `confidence`, `your_groups` / `other_groups` (active reviewer groups, falling back to cuisine regions) with member cuisines.
+- `content`: `headline`, `summary`, `agree`, `group_takeaways` (by group slug), `themes` (≤ 3; each with `review_count`, `sentiment` and first-party `review_ids` counted from the reviews the model cited). Model output that states scores is rejected; quotes must match the cited review text (≤ 12 words). Palates are described as food backgrounds, never nationality.
+- Logic: `_lib/restaurantReading.ts` (pure, tested in `restaurantReading.test.ts`), `_lib/restaurantReadingStore.ts` (I/O and job), `_lib/openrouter.ts`.
 
 ### 8.9 Admin and monitoring
 
