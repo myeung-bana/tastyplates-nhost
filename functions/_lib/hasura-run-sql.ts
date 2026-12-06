@@ -1,4 +1,6 @@
+import process from 'node:process'
 import { NHOST_ADMIN_SECRET, NHOST_GRAPHQL_URL } from './env'
+import { resolveHasuraQueryUrl } from './hasuraEndpoints'
 
 export class HasuraSqlError extends Error {
   constructor(
@@ -11,7 +13,7 @@ export class HasuraSqlError extends Error {
 }
 
 function getHasuraQueryUrl(): string {
-  return NHOST_GRAPHQL_URL.replace(/\/v1\/graphql\/?$/, '/v2/query')
+  return resolveHasuraQueryUrl({ graphqlUrl: NHOST_GRAPHQL_URL, hasuraUrl: process.env.NHOST_HASURA_URL })
 }
 
 function rowsToObjects<T extends Record<string, unknown>>(result: unknown): T[] {
