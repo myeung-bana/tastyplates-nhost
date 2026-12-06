@@ -24,6 +24,7 @@ import {
   resolveRestaurantCuisines,
 } from './reviewPool'
 import { loadCuisineTaxonomy, loadReviewPool } from './reviewPoolLoader'
+import { CULTURAL_COLLECTION } from './reviewerGroups'
 import { listReviewerGroups } from './reviewerGroupsStore'
 
 /** Readings a user can start per local day (env `READING_DAILY_LIMIT`, default 10). */
@@ -128,10 +129,13 @@ export async function loadViewerLeafIds(userId: string, taxonomy: CuisineTaxonom
   return new Set(resolveReviewerIdentity(data.user_profiles?.[0]?.palates, taxonomy).leafIds)
 }
 
-/** Active reviewer groups; falls back to taxonomy regions when none are configured. */
+/**
+ * Active reviewer groups; falls back to taxonomy regions when none are configured.
+ * The cultural collection (admin Review breakdown only) is left out, so readings are unchanged by it.
+ */
 export async function loadReadingGroups(taxonomy: CuisineTaxonomy): Promise<ReadingGroupInput[]> {
   try {
-    const groups = (await listReviewerGroups()).filter((g) => g.kind === 'lens' && g.member_cuisine_ids.length > 0)
+    const groups = (await listReviewerGroups({ excludeCollections: [CULTURAL_COLLECTION] })).filter((g) => g.kind === 'lens' && g.member_cuisine_ids.length > 0)
     if (groups.length > 0) {
       return groups.map((g) => ({ slug: g.slug, name: g.name, member_cuisine_ids: g.member_cuisine_ids }))
     }

@@ -1,13 +1,21 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  COLLECTION_PATTERN,
   MAX_ACTIVE_LENSES,
   type ReviewerGroup,
   scoreReviewerGroup,
   slugifyGroupName,
   validateGroupInput,
 } from './reviewerGroups'
-import { buildCuisineTaxonomy, buildPoolEntries, type NativeReviewRow, type ScrapedReviewRow } from './reviewPool'
+import {
+  buildCuisineTaxonomy,
+  buildPoolEntries,
+  type NativeReviewRow,
+  reviewerHasAnyLeaf,
+  type ScrapedReviewRow,
+  scorePool,
+} from './reviewPool'
 
 const taxonomy = buildCuisineTaxonomy([
   { id: 2229, slug: 'southeast-asia', name: 'Southeast Asia', parent_id: null },
@@ -83,6 +91,48 @@ describe('scoreReviewerGroup', () => {
   })
 })
 
+describe('scoreReviewerGroup per source', () => {
+  // Same pool as the worked example: native 4.5, 5 (filipino), 4 (spanish); scraped 3, 3 (mexican).
+  const entries = pool(
+    [native(4.5, ['filipino']), native(5, ['filipino']), native(4, ['spanish'])],
+    [scraped(3, ['mexican']), scraped(3, ['mexican'])],
+  )
+
+  it('keeps the worked example and makes combined equal pooled', () => {
+    const score = scoreReviewerGroup(entries, SPANISH_INFLUENCE, taxonomy)
+    expect(Number(score.pooled.display_avg!.toFixed(2))).toBe(4.13)
+    expect(score.balanced).toEqual({ avg: 3.92, members_with_reviews: 3 })
+    expect(score.sources.combined).toEqual(score.pooled)
+    expect(score.sources.combined).toEqual(scorePool(entries, reviewerHasAnyLeaf(SPANISH_INFLUENCE)))
+  })
+
+  it('scores each source alone as a plain average', () => {
+    const { first_party, external } = scoreReviewerGroup(entries, SPANISH_INFLUENCE, taxonomy).sources
+    expect(first_party).toMatchObject({ review_count: 3, native_count: 3, scraped_count: 0, total_weight: 6 })
+    expect(first_party.display_avg).toBeCloseTo((4.5 + 5 + 4) / 3, 4)
+    expect(external).toMatchObject({ review_count: 2, scraped_count: 2, native_count: 0, total_weight: 2, display_avg: 3 })
+  })
+
+  it('gives every member its own per-source scores', () => {
+    const members = scoreReviewerGroup(entries, SPANISH_INFLUENCE, taxonomy).members
+    const filipino = members.find((m) => m.slug === 'filipino')!
+    expect(filipino.sources.first_party).toMatchObject({ review_count: 2, display_avg: 4.75 })
+    expect(filipino.sources.external.review_count).toBe(0)
+    const mexican = members.find((m) => m.slug === 'mexican')!
+    expect(mexican.sources.external).toMatchObject({ review_count: 2, display_avg: 3 })
+    expect(mexican.sources.first_party.display_avg).toBeNull()
+  })
+
+  it('counts a reviewer with two member palates once per source', () => {
+    const both = pool([native(5, ['filipino', 'spanish'], 'u1')], [scraped(2, ['mexican', 'spanish'])])
+    const { sources, members } = scoreReviewerGroup(both, SPANISH_INFLUENCE, taxonomy)
+    expect(sources.first_party.review_count).toBe(1)
+    expect(sources.external.review_count).toBe(1)
+    expect(sources.combined.review_count).toBe(2)
+    expect(members.find((m) => m.slug === 'spanish')!.sources.combined.review_count).toBe(2)
+  })
+})
+
 describe('validateGroupInput', () => {
   const base = { name: 'Spanish influence', member_cuisine_ids: SPANISH_INFLUENCE }
   const opts = { existing: null, activeLensCount: 0 }
@@ -117,5 +167,19 @@ describe('validateGroupInput', () => {
     expect(rename.ok && rename.value).toMatchObject({ slug: 'spanish-influence', name: 'Hispanic influence' })
     expect(validateGroupInput({ ...base, kind: 'map' }, taxonomy, opts)).toMatchObject({ ok: false })
     expect(validateGroupInput({ ...base, visibility: 'user_facing' }, taxonomy, opts)).toMatchObject({ ok: false })
+  })
+
+  it('passes collection through, keeps it on update and rejects bad keys', () => {
+    const created = validateGroupInput({ ...base, collection: 'cultural-v1' }, taxonomy, opts)
+    expect(created.ok && created.value.collection).toBe('cultural-v1')
+    expect(validateGroupInput(base, taxonomy, opts)).toMatchObject({ ok: true, value: { collection: null } })
+    expect(validateGroupInput({ ...base, collection: 'Cultural V1' }, taxonomy, opts)).toMatchObject({ ok: false })
+    const existing: ReviewerGroup = {
+      id: 1, slug: 'spanish-influence', name: 'Spanish influence', description: null, kind: 'lens',
+      visibility: 'insight', sort_order: 0, is_active: true, collection: 'cultural-v1', member_cuisine_ids: SPANISH_INFLUENCE,
+    }
+    const kept = validateGroupInput({ id: 1, name: 'Renamed' }, taxonomy, { existing, activeLensCount: 0 })
+    expect(kept.ok && kept.value.collection).toBe('cultural-v1')
+    expect(COLLECTION_PATTERN.test('cultural-v1')).toBe(true)
   })
 })

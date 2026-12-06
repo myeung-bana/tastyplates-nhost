@@ -7,6 +7,7 @@
 import { hasuraAdmin } from './hasura'
 import { loadCuisineTaxonomy, loadReviewPool } from './reviewPoolLoader'
 import {
+  CULTURAL_COLLECTION,
   GROUP_MIN_REVIEWS,
   type ReviewerGroup,
   type ReviewerGroupInput,
@@ -14,7 +15,7 @@ import {
   validateGroupInput,
 } from './reviewerGroups'
 
-const GROUP_FIELDS = 'id slug name description kind visibility sort_order is_active created_at updated_at'
+const GROUP_FIELDS = 'id slug name description kind visibility sort_order is_active collection created_at updated_at'
 
 const LIST_GROUPS = `
   query ListReviewerGroups($where: reviewer_groups_bool_exp!) {
@@ -75,10 +76,19 @@ type GroupRow = Omit<ReviewerGroup, 'member_cuisine_ids'>
 export async function listReviewerGroups(options?: {
   includeInactive?: boolean
   id?: number
+  /** Only groups in this collection; null = only groups without a collection. */
+  collection?: string | null
+  /** Leave out groups in these collections (groups without a collection are kept). */
+  excludeCollections?: string[]
 }): Promise<ReviewerGroup[]> {
   const where: Record<string, unknown> = {}
   if (!options?.includeInactive) where.is_active = { _eq: true }
   if (options?.id != null) where.id = { _eq: options.id }
+  if (options?.collection !== undefined) {
+    where.collection = options.collection === null ? { _is_null: true } : { _eq: options.collection }
+  } else if (options?.excludeCollections?.length) {
+    where._or = [{ collection: { _is_null: true } }, { collection: { _nin: options.excludeCollections } }]
+  }
 
   const groups = await hasuraAdmin<{ reviewer_groups: GroupRow[] }>(LIST_GROUPS, { where })
   const rows = groups.reviewer_groups ?? []
@@ -141,6 +151,7 @@ export async function saveReviewerGroup(
           description: v.description,
           sort_order: v.sort_order,
           is_active: v.is_active,
+          collection: v.collection,
           updated_at: new Date().toISOString(),
         },
         members: memberRows(existing.id),
@@ -157,6 +168,7 @@ export async function saveReviewerGroup(
         visibility: 'insight',
         sort_order: v.sort_order,
         is_active: v.is_active,
+        collection: v.collection,
         created_by: actor,
       },
     })
@@ -174,11 +186,23 @@ export async function saveReviewerGroup(
   }
 }
 
-/** Every active lens scored at one restaurant, from that restaurant's v3 review pool. */
-export async function getRestaurantGroupScores(restaurantUuid: string) {
+/**
+ * Every active lens scored at one restaurant, from that restaurant's v3 review pool.
+ * `collection` picks one collection (e.g. 'cultural-v1'). Without it, the cultural collection is
+ * left out (override with `excludeCollections`), so the Reviewer groups card keeps showing only
+ * hand-made groups.
+ */
+export async function getRestaurantGroupScores(
+  restaurantUuid: string,
+  options?: { collection?: string | null; excludeCollections?: string[] },
+) {
   const uuid = restaurantUuid.trim()
+  const filter =
+    options?.collection !== undefined
+      ? { collection: options.collection }
+      : { excludeCollections: options?.excludeCollections ?? [CULTURAL_COLLECTION] }
   const [groups, pool] = await Promise.all([
-    listReviewerGroups(),
+    listReviewerGroups(filter),
     loadReviewPool({ restaurantUuids: [uuid] }),
   ])
 
@@ -191,6 +215,8 @@ export async function getRestaurantGroupScores(restaurantUuid: string) {
         slug: group.slug,
         name: group.name,
         description: group.description,
+        collection: group.collection ?? null,
+        sort_order: group.sort_order,
         member_count: group.member_cuisine_ids.length,
         pooled: {
           avg: score.pooled.display_avg != null ? Math.round(score.pooled.display_avg * 100) / 100 : null,
@@ -201,6 +227,7 @@ export async function getRestaurantGroupScores(restaurantUuid: string) {
           scraped_count: score.pooled.scraped_count,
           total_weight: score.pooled.total_weight,
         },
+        sources: score.sources,
         balanced: score.balanced,
         unlocked: score.unlocked,
         members: score.members,
@@ -210,6 +237,7 @@ export async function getRestaurantGroupScores(restaurantUuid: string) {
 
   return {
     restaurant_uuid: uuid,
+    collection: options?.collection ?? null,
     min_reviews: GROUP_MIN_REVIEWS,
     pool_reviews: pool.entries.length,
     groups: scored,
